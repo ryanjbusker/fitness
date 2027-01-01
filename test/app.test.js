@@ -1,0 +1,67 @@
+// Needs DATABASE_URL pointing at an empty, throwaway database.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { randomUUID } from 'node:crypto';
+let base, cookie, srv, fake, pool, today;
+const call = async (m, p, b, h = {}) => { const r = await fetch(base + p, { method: m, headers: { 'Content-Type': 'application/json', cookie, ...h }, body: b && JSON.stringify(b) }); return { s: r.status, b: await r.json().catch(() => null), r }; };
+before(async () => {
+  today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago' }).format(new Date());
+  fake = http.createServer((q, r) => {
+    const j = o => { r.setHeader('Content-Type', 'application/json'); r.end(JSON.stringify(o)); };
+    if (q.url.endsWith('/token')) return q.headers.authorization === 'ApiKey k' ? r.end('bare-token') : (r.statusCode = 401, r.end());
+    if (q.headers.authorization !== 'Bearer bare-token') { r.statusCode = 401; return r.end(); }
+    if (q.url.includes('search/activities')) return j([{ activityId: 21234567890, activityName: 'Strength', startTimeLocal: today + ' 07:10:00', activityType: { typeKey: 'strength_training' }, duration: 3300.4, distance: 0, calories: 310, averageHR: 118 }]);
+    if (q.url.includes('dailysummaries')) return j({ data: [{ calendarDate: today, movement: { steps: { value: 8000 } }, heartRate: { restingValue: 55 } }] });
+    if (q.url.includes('sleep')) { r.statusCode = 500; return r.end(); }
+    if (q.url.includes('weight')) return j([{ calendarDate: today, weight: 90718.5, bodyFat: 22.1 }]);
+  });
+  await new Promise(k => fake.listen(0, k));
+  Object.assign(process.env, { APP_PASSWORD: 'test-only', GARMIN_API_KEY: 'k', GARMIN_BASE_URL: 'http://localhost:' + fake.address().port, PORT: '0' });
+  srv = (await import('../server.js')).server; pool = (await import('../db.js')).pool;
+  if (!srv.listening) await new Promise(k => srv.once('listening', k));
+  base = 'http://localhost:' + srv.address().port;
+});
+after(async () => { srv.close(); fake.close(); await pool.end(); });
+test('data is private until signed in', async () => {
+  for (const [m, p] of [['GET', '/api/state'], ['PUT', '/api/profile'], ['DELETE', '/api/weights/' + today], ['POST', '/api/garmin/sync']]) assert.equal((await call(m, p)).s, 401);
+  assert.equal((await call('GET', '/api/state', null, { cookie: 'lap=9999999999999.forged' })).s, 401);
+  assert.equal((await call('POST', '/api/login', { password: 'nope' })).s, 401);
+  const r = await call('POST', '/api/login', { password: 'test-only' }); assert.equal(r.s, 200); cookie = r.r.headers.get('set-cookie').split(';')[0];
+});
+test('profile', async () => {
+  const p = { startDate: '2027-01-01', endDate: '2027-12-31', startLb: '200', goalLb: '180', gymMin: '4', planDays: '5' };
+  assert.equal((await call('PUT', '/api/profile', { ...p, goalLb: 210 })).s, 400);
+  assert.equal((await call('PUT', '/api/profile', p)).s, 200);
+  assert.equal((await call('GET', '/api/state')).b.profile.goalLb, 180);
+});
+test('garmin sync survives one part failing and keeps big ids', async () => {
+  const r = await call('POST', '/api/garmin/sync'); assert.deepEqual(r.b.failed, ['sleep']);
+  const s = (await call('GET', '/api/state')).b;
+  assert.equal(s.activities[0].id, '21234567890'); assert.equal(s.activities[0].date, today);
+  assert.equal(s.daily[0].steps, 8000); assert.equal(s.daily[0].restingHr, 55); assert.equal(s.weights[0].lb, 200);
+});
+test('scale intake', async () => {
+  const t = (await call('GET', '/api/state')).b.ingestToken;
+  assert.equal((await call('POST', '/api/ingest/weight', { weight: 190 }, { authorization: 'Bearer wrong' })).s, 401);
+  const send = b => call('POST', '/api/ingest/weight', b, { authorization: 'Bearer ' + t, cookie: '' });
+  assert.equal((await send({ weight: '90 kg' })).b.savedPounds, 198.4);
+  assert.equal((await send({ weight: '199.6 lb', bodyFat: .221 })).b.savedPounds, 199.6);
+  assert.equal((await send({ weight: '' })).s, 400);
+  await call('POST', '/api/garmin/sync');
+  const w = (await call('GET', '/api/state')).b.weights; assert.equal(w.length, 1); assert.equal(w[0].lb, 199.6); assert.equal(w[0].source, 'scale'); assert.equal(w[0].bodyFat, 22.1);
+});
+test('workouts, food, goals, weights: save, edit, delete', async () => {
+  const id = randomUUID(), g = randomUUID();
+  assert.equal((await call('PUT', '/api/sessions/' + id, { date: today, name: 'Push', sets: [] })).s, 400);
+  for (const reps of [8, 9]) assert.equal((await call('PUT', '/api/sessions/' + id, { date: today, name: 'Push', sets: [{ ex: 'Bench', lb: 135, reps }] })).s, 200);
+  for (const food of ['on', 'off']) assert.equal((await call('PUT', '/api/checkins/' + today, { food, protein: true })).s, 200);
+  assert.equal((await call('PUT', '/api/goals/' + g, { title: 'Bench', target: '225', current: '135', unit: 'lb' })).s, 200);
+  assert.equal((await call('PUT', '/api/weights/2027-01-02', { lb: '198.2', bodyFat: '' })).s, 200);
+  assert.equal((await call('PUT', '/api/weights/2027-02-30', { lb: 198 })).s, 400);
+  const s = (await call('GET', '/api/state')).b;
+  assert.equal(s.sessions.length, 1); assert.equal(s.sessions[0].sets[0].reps, 9); assert.equal(s.checkins[0].food, 'off'); assert.equal(s.goals[0].target, 225);
+  for (const p of ['sessions/' + id, 'goals/' + g, 'weights/2027-01-02']) assert.equal((await call('DELETE', '/api/' + p)).s, 200);
+  assert.equal((await call('GET', '/api/state')).b.sessions.length, 0);
+});
+test('guessing the password gets slowed down', async () => { let s; for (let i = 0; i < 12; i++) s = (await call('POST', '/api/login', { password: 'x' + i })).s; assert.equal(s, 429); });

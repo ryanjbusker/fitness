@@ -1,0 +1,13 @@
+{
+  "name": "lap-2027",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test test/*.test.js",
+    "demo": "node demo/build.js"
+  },
+  "dependencies": { "express": "^5.1.0", "pg": "^8.16.0" }
+}
