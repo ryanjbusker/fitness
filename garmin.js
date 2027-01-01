@@ -32,8 +32,8 @@ export const shift = (date, days) => {
 const int = v => Number.isFinite(v) ? Math.round(v) : null;
 
 async function run(today) {
-  // First sync reaches back 30 days; later ones re-read the last week.
-  const from = shift(today, (await getSetting('garmin_last')) ? -7 : -30);
+  // The first sync with the lifestyle fields reaches back 90 days; later ones re-read the last week.
+  const prev = await getSetting('garmin_last'), from = shift(today, prev?.v === 2 ? -7 : -89);
   const parts = {
     activities: async () => {
       for (let start = 0; ; start += 50) {
@@ -49,13 +49,18 @@ async function run(today) {
     },
     'daily stats': async () => {
       for (const d of (await get(`/usersummary-service/v2/dailysummaries?startDate=${from}&endDate=${today}`))?.data || [])
-        if (d.calendarDate) await q(`insert into daily (date,steps,resting_hr) values ($1,$2,$3)
-          on conflict (date) do update set steps=coalesce(excluded.steps,daily.steps),resting_hr=coalesce(excluded.resting_hr,daily.resting_hr)`,
-          [d.calendarDate, int(d.movement?.steps?.value), int(d.heartRate?.restingValue)]);
+        if (d.calendarDate) await q(`insert into daily (date,steps,resting_hr,stress,battery_high,battery_low,burned,active_min) values ($1,$2,$3,$4,$5,$6,$7,$8)
+          on conflict (date) do update set steps=coalesce(excluded.steps,daily.steps),resting_hr=coalesce(excluded.resting_hr,daily.resting_hr),
+          stress=coalesce(excluded.stress,daily.stress),battery_high=coalesce(excluded.battery_high,daily.battery_high),
+          battery_low=coalesce(excluded.battery_low,daily.battery_low),burned=coalesce(excluded.burned,daily.burned),active_min=coalesce(excluded.active_min,daily.active_min)`,
+          [d.calendarDate, int(d.movement?.steps?.value), int(d.heartRate?.restingValue), d.stress?.avgLevel > 0 ? int(d.stress.avgLevel) : null,
+            int(d.bodyBattery?.maxValue), int(d.bodyBattery?.minValue), int(d.calories?.burnedTotal),
+            d.intensityMinutes ? int((d.intensityMinutes.moderate || 0) + 2 * (d.intensityMinutes.vigorous || 0)) : null]);
     },
     sleep: async () => {
-      for (const s of await get(`/sleep-service/sleep/dailySleepSummariesByDate?startDate=${from}&endDate=${today}`) || [])
-        if (s.calendarDate && s.sleepTimeSeconds) await q(`insert into daily (date,sleep_s) values ($1,$2)
+      for (let a = from; a <= today; a = shift(a, 30))   // Garmin allows 31 days at a time
+        for (const s of await get(`/sleep-service/sleep/dailySleepSummariesByDate?startDate=${a}&endDate=${[shift(a, 29), today].sort()[0]}`) || [])
+          if (s.calendarDate && s.sleepTimeSeconds) await q(`insert into daily (date,sleep_s) values ($1,$2)
           on conflict (date) do update set sleep_s=excluded.sleep_s`, [s.calendarDate, int(s.sleepTimeSeconds)]);
     },
     weight: async () => {
@@ -72,7 +77,7 @@ async function run(today) {
     try { await fn(); } catch (e) { console.error(`Garmin ${name}:`, e.message); failed.push(name); }
   }
   if (failed.length === Object.keys(parts).length) throw new Error('Garmin is not answering right now. Try again later.');
-  const last = { at: new Date().toISOString(), failed };
+  const last = { at: new Date().toISOString(), failed, v: failed.length ? prev?.v : 2 };
   await setSetting('garmin_last', last);
   return last;
 }

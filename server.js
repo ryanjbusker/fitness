@@ -83,17 +83,19 @@ app.post('/api/ingest/weight', async (req, res) => {
 app.use('/api', (req, res, next) => signedIn(req) ? next() : res.status(401).json({ error: 'Sign in to continue.' }));
 
 app.get('/api/state', async (req, res) => {
-  const [weights, sessions, checkins, activities, daily, goals, profile, last, ingestToken] = await Promise.all([
+  const [weights, sessions, checkins, activities, daily, goals, profile, last, ingestToken, foods, plan, targets] = await Promise.all([
     q('select date, lb, body_fat as "bodyFat", source from weights order by date'),
     q('select * from sessions order by date, id'),
     q('select * from checkins order by date'),
     q('select id::text, date, name, type, duration_s as "durationS", distance_m as "distanceM", calories, avg_hr as "avgHr" from activities order by date'),
-    q('select date, steps, resting_hr as "restingHr", sleep_s as "sleepS" from daily order by date desc limit 60'),
+    q('select date, steps, resting_hr as "restingHr", sleep_s as "sleepS", stress, battery_high as "batteryHigh", battery_low as "batteryLow", burned, active_min as "activeMin" from daily order by date desc limit 120'),
     q('select id, title, target, current, unit from goals order by created_at'),
     getSetting('profile'), getSetting('garmin_last'), getSetting('ingest_token'),
+    q('select id, date, meal, name, serving, qty, kcal, protein, carbs, fat from foods where date > $1 order by created_at', [garmin.shift(today(), -90)]),
+    getSetting('plan'), getSetting('food_targets'),
   ]);
   res.set('Cache-Control', 'no-store').json({ today: today(), weights, sessions, checkins, activities, daily, goals,
-    profile: profile ?? null, garmin: { configured: garmin.configured(), last: last ?? null }, ingestToken });
+    foods, plan: plan ?? null, targets: targets ?? null, profile: profile ?? null, garmin: { configured: garmin.configured(), last: last ?? null }, ingestToken });
 });
 app.put('/api/profile', async (req, res) => {
   const b = req.body || {};
@@ -135,6 +137,58 @@ app.put('/api/goals/:id', async (req, res) => {
   res.json({ ok: true });
 });
 app.delete('/api/goals/:id', async (req, res) => { await q('delete from goals where id=$1', [uuid(req.params.id)]); res.json({ ok: true }); });
+/* ---- training plan and food ---- */
+app.put('/api/plan', async (req, res) => {
+  const p = req.body.days;
+  need(Array.isArray(p) && p.length === 7, 'The plan needs all seven days.');
+  const clean = p.map(d => {
+    need(Array.isArray(d.ex) && d.ex.length <= 20, 'That is too many lifts for one day.');
+    return { name: text(d.name, 40, 'Day name'), rest: d.rest === true, ex: d.ex.map(e => [text(e[0], 60, 'Lift name'), Math.round(num(e[1], 1, 12, 'Sets')), String(e[2] ?? '').trim().slice(0, 12)]) };
+  });
+  await setSetting('plan', clean); res.json({ ok: true });
+});
+app.put('/api/targets', async (req, res) => {
+  const kcal = Math.round(num(req.body.kcal, 1, 10000, 'Calories'));
+  need(kcal >= 1500, 'The lowest target here is 1,500 calories. Going lower is something to plan with a doctor or dietitian.');
+  await setSetting('food_targets', { kcal, protein: Math.round(num(req.body.protein, 20, 400, 'Protein')) }); res.json({ ok: true });
+});
+const MEALS = ['Breakfast', 'Lunch', 'Dinner', 'Snacks'];
+app.put('/api/foods/:id', async (req, res) => {
+  const b = req.body; need(MEALS.includes(b.meal), 'Pick a meal.');
+  await q(`insert into foods (id,date,meal,name,serving,qty,kcal,protein,carbs,fat) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+    on conflict (id) do update set date=excluded.date,meal=excluded.meal,name=excluded.name,serving=excluded.serving,qty=excluded.qty,
+    kcal=excluded.kcal,protein=excluded.protein,carbs=excluded.carbs,fat=excluded.fat`,
+    [uuid(req.params.id), date(b.date), b.meal, text(b.name, 120, 'Food name'), String(b.serving ?? '').trim().slice(0, 40), num(b.qty, 0.05, 50, 'Servings'),
+      num(b.kcal, 0, 5000, 'Calories'), num(b.protein || 0, 0, 500, 'Protein'), num(b.carbs || 0, 0, 1000, 'Carbs'), num(b.fat || 0, 0, 500, 'Fat')]);
+  res.json({ ok: true });
+});
+app.delete('/api/foods/:id', async (req, res) => { await q('delete from foods where id=$1', [uuid(req.params.id)]); res.json({ ok: true }); });
+const found = new Map(); let calls = [];
+app.get('/api/foodsearch', async (req, res) => {
+  const term = text(req.query.q, 60, 'Search').toLowerCase();
+  if (found.has(term)) return res.json(found.get(term));
+  calls = calls.filter(t => t > Date.now() - 60_000);
+  if (calls.length >= 9) return res.status(429).json({ error: 'Too many searches in a row. Wait a minute.' });   // Open Food Facts allows 10 a minute
+  calls.push(Date.now());
+  let hits;
+  try {
+    const r = await fetch(`${process.env.OFF_BASE_URL || 'https://search.openfoodfacts.org'}/search?` + new URLSearchParams({ q: term, page_size: 24, fields: 'product_name,brands,nutriments,serving_size,serving_quantity' }),
+      { headers: { 'User-Agent': 'Lap2027/1.0 (https://github.com/ryanjbusker/fitness)' }, signal: AbortSignal.timeout(10_000) });
+    if (!r.ok) throw new Error(r.status);
+    hits = (await r.json()).hits || [];
+  } catch (e) { console.error('Food search:', e.message); return res.status(502).json({ error: 'The packaged food list is not answering. Enter it by hand for now.' }); }
+  const out = [];
+  for (const h of hits) {
+    const n = h.nutriments || {}, k = n['energy-kcal_100g'];
+    if (!h.product_name || !(k >= 0 && k <= 900)) continue;
+    const sq = Number(h.serving_quantity), g = sq > 0 && sq < 1500 ? sq : 100, per = v => Math.round((v || 0) * g / 10) / 10;
+    const brand = String([h.brands].flat()[0] || '').replace(/^\w\w:/, '').replace(/-/g, ' ');
+    out.push([(brand && !h.product_name.toLowerCase().includes(brand.toLowerCase()) ? `${h.product_name}, ${brand}` : h.product_name).slice(0, 110),
+      (sq > 0 && g === sq ? String(h.serving_size || `${g} g`) : '100 g').slice(0, 40), Math.round(per(k)), per(n.proteins_100g), per(n.carbohydrates_100g), per(n.fat_100g)]);
+  }
+  if (found.size > 300) found.clear();
+  found.set(term, out); res.json(out);
+});
 app.post('/api/garmin/sync', async (req, res) => {
   need(garmin.configured(), 'Add GARMIN_API_KEY in Render first, under Environment.');
   try { res.json(await garmin.sync(today())); } catch (e) { res.status(502).json({ error: e.message }); }

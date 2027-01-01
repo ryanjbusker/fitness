@@ -24,6 +24,13 @@ export async function migrate() {
     create table if not exists goals (
       id uuid primary key, title text not null, target numeric, current numeric not null default 0,
       unit text not null default '', created_at timestamptz not null default now());
+    alter table daily add column if not exists stress integer, add column if not exists battery_high integer,
+      add column if not exists battery_low integer, add column if not exists burned integer, add column if not exists active_min integer;
+    create table if not exists foods (
+      id uuid primary key, date date not null, meal text not null, name text not null, serving text not null default '',
+      qty numeric not null default 1, kcal numeric not null, protein numeric not null default 0, carbs numeric not null default 0,
+      fat numeric not null default 0, created_at timestamptz not null default now());
+    create index if not exists foods_date on foods (date);
   `);
   for (const k of ['session_secret', 'ingest_token'])
     await q('insert into settings values ($1,$2) on conflict do nothing',
