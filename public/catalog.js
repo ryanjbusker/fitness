@@ -12,13 +12,14 @@ window.CATALOG = {
   },
   // For lifts typed by hand. First match wins.
   guess: [[/calf|calves/, 'calves', ''], [/leg curl|hamstring/, 'hamstring', ''], [/deadlift|rdl|good ?morning/, 'hamstring gluteal', 'lower-back'], [/glute|hip/, 'gluteal', 'hamstring'], [/squat|leg|lunge|step.?up|quad/, 'quadriceps', 'gluteal'], [/shoulder|overhead|military|lateral|delt|arnold/, 'deltoids', 'triceps'], [/tricep|pushdown|skull/, 'triceps', ''], [/curl|bicep/, 'biceps', 'forearm'], [/row|pull|lat\b|back/, 'upper-back', 'biceps'], [/shrug|trap/, 'trapezius', ''], [/bench|chest|fly|pec|press|push/, 'chest', 'triceps deltoids'], [/twist|oblique|side bend/, 'obliques', 'abs'], [/crunch|ab\b|abs|core|sit.?up|plank/, 'abs', 'obliques'], [/grip|wrist|forearm/, 'forearm', '']],
+  // Upper, lower, upper, lower, upper. Done in order on whatever days you train. Main lifts come first.
   split: [
-    { name: 'Upper A', ex: [['Bench press', 4, '6-8'], ['Barbell row', 4, '6-8'], ['Dumbbell shoulder press', 3, '8-10'], ['Lat pulldown', 3, '10-12'], ['Lateral raise', 3, '12-15'], ['Triceps pushdown', 3, '10-12'], ['Biceps curl', 3, '10-12']] },
+    { name: 'Upper A', ex: [['Bench press', 4, '6-8'], ['Barbell row', 4, '6-8'], ['Dumbbell shoulder press', 3, '8-10'], ['Lat pulldown', 3, '10-12'], ['Biceps curl', 3, '10-12'], ['Triceps pushdown', 3, '10-12']] },
     { name: 'Lower A', ex: [['Squat', 4, '6-8'], ['Romanian deadlift', 3, '8-10'], ['Leg press', 3, '10-12'], ['Leg curl', 3, '10-12'], ['Calf raise', 4, '10-15']] },
-    { name: 'Recovery walk', rest: true, ex: [] },
-    { name: 'Upper B', ex: [['Incline dumbbell press', 4, '8-10'], ['Seated cable row', 4, '8-10'], ['Overhead press', 3, '6-8'], ['Chest fly', 3, '12-15'], ['Face pull', 3, '12-15'], ['Hammer curl', 3, '10-12'], ['Overhead triceps extension', 3, '10-12']] },
-    { name: 'Lower B', ex: [['Deadlift', 3, '4-6'], ['Bulgarian split squat', 3, '8-10'], ['Leg extension', 3, '12-15'], ['Hip thrust', 3, '8-12'], ['Seated calf raise', 4, '12-15'], ['Cable crunch', 3, '12-15']] },
-    { name: 'Arms and core', ex: [['Preacher curl', 3, '10-12'], ['Skull crusher', 3, '10-12'], ['Hammer curl', 3, '10-12'], ['Triceps pushdown', 3, '12-15'], ['Hanging leg raise', 3, '10-15'], ['Russian twist', 3, '15-20']] },
+    { name: 'Upper B', ex: [['Incline dumbbell press', 4, '8-10'], ['Seated cable row', 4, '8-10'], ['Overhead press', 3, '6-8'], ['Straight-arm pulldown', 3, '12-15'], ['Preacher curl', 3, '10-12'], ['Skull crusher', 3, '10-12']] },
+    { name: 'Lower B', ex: [['Deadlift', 3, '4-6'], ['Bulgarian split squat', 3, '8-10'], ['Hip thrust', 3, '8-12'], ['Leg extension', 3, '12-15'], ['Seated calf raise', 4, '12-15'], ['Cable crunch', 3, '12-15']] },
+    { name: 'Upper C', ex: [['Dumbbell bench press', 3, '10-12'], ['Chest-supported row', 3, '10-12'], ['Lateral raise', 3, '12-15'], ['Face pull', 3, '12-15'], ['Hammer curl', 3, '10-12'], ['Overhead triceps extension', 3, '10-12']] },
+    { name: 'Rest', rest: true, ex: [] },
     { name: 'Rest', rest: true, ex: [] },
   ],
   // name, serving, calories, protein, carbs, fat. Typical values, rounded.

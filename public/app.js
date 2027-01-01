@@ -76,8 +76,16 @@ const pace = (d, w) => d === 0 ? 'On pace' : `${plural(Math.abs(d), w)} ${d > 0 
 /* ---- screens ---- */
 const head = (title, sub) => `<header><div><h1>${title}</h1>${sub ? `<p>${sub}</p>` : ''}</div><button class="icon" data-do="settings" aria-label="Settings">${icon('gear')}</button></header>`;
 const M = CATALOG.muscles, IMG = n => window.BODY_IMG?.[n] || n;
-const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'], MEALS = ['Breakfast', 'Lunch', 'Dinner', 'Snacks'];
+const MEALS = ['Breakfast', 'Lunch', 'Dinner', 'Snacks'];
 const plan = () => S.plan || CATALOG.split;
+/* workouts go in order, not by weekday: the one after your last logged workout is next, however long ago that was */
+const nextUp = () => {
+  const P = plan(), order = P.map((_, i) => i).filter(i => !P[i].rest); if (!order.length) return 0;
+  const last = [...S.sessions].reverse().find(s => order.some(i => P[i].name === s.name));
+  return last ? order[(order.findIndex(i => P[i].name === last.name) + 1) % order.length] : order[0];
+};
+const lastGym = c => { const d = [...c.gymDays].map(dn).filter(n => n <= c.t); return d.length ? c.t - Math.max(...d) : 0; };
+const short = d => ({ ...d, ex: d.ex.slice(0, 3) });
 const liftMap = new Map(Object.entries(CATALOG.lifts).map(([k, v]) => [k.toLowerCase(), v]));
 const works = ex => { const k = ex.toLowerCase(), v = liftMap.get(k) || (g => g ? [g[1], g[2]] : ['', ''])(CATALOG.guess.find(g => g[0].test(k))); return v.map(x => x.split(' ').filter(Boolean)); };
 /* sets per muscle: a helping muscle counts half */
@@ -164,7 +172,7 @@ const screens = {
       <div class="week">${'MTWTFSS'.split('').map((l, i) => { const n = c.wk + i, hit = c.gymDays.has(ds(n)); return `<div class="day ${hit ? 'hit' : ''} ${n === c.t ? 'now' : ''}"><i>${hit ? icon('check') : ''}</i><span aria-label="${fmt(ds(n), { weekday: 'long' })}${hit ? ', gym' : ''}">${l}</span></div>`; }).join('')}</div>
       ${more > daysLeft && c.wk >= c.a ? `<p class="soft">Not enough days left to reach ${c.p.gymMin}. Getting one in still counts toward the year.</p>` : ''}
       </section>
-    ${(p => `<section class="glass night todayplan"><div><h2>${esc(p.name)}</h2><p class="soft">${p.rest ? 'Nothing heavy today. A walk still helps.' : `${mains(p)}<br>${plural(p.ex.length, 'lift')}, about ${mins(p)}`}</p><button class="${p.rest ? '' : 'go'}" data-do="${p.rest && !store.get('draft') ? 'workout' : 'startday'}" data-v="${c.t - c.wk}">${store.get('draft') ? 'Continue workout' : p.rest ? 'Train anyway' : 'Start'}</button></div>${dayFig(p)}</section>`)(plan()[c.t - c.wk])}
+    ${(n => { const p = plan()[n], done = c.gymDays.has(S.today), ago = lastGym(c), draft = store.get('draft'); return `<section class="glass night todayplan"><div><p class="soft">${done ? 'Done for today. Next time' : 'Up next'}</p><h2>${esc(p.name)}</h2><p class="soft">${!done && ago >= 4 ? `It's been ${ago} days. The short version is a fine way back.` : `${mains(p)}<br>${plural(p.ex.length, 'lift')}, about ${mins(p)}`}</p>${draft ? '<button class="go" data-do="workout">Continue workout</button>' : `<button class="${done ? '' : 'go'}" data-do="startday" data-v="${n}">Start</button>${done || p.ex.length < 4 ? '' : `<button data-do="startday" data-short="1" data-v="${n}">Short, ${mins(short(p))}</button>`}`}</div>${dayFig(p)}</section>`; })(nextUp())}
     <section class="glass"><div class="row"><h2>Food today</h2><button data-do="addfood" data-v="">Add food</button></div>
       ${S.targets ? macro('Calories', sum(eaten(S.today), 'kcal'), S.targets.kcal, '', 'gym') + macro('Protein', sum(eaten(S.today), 'protein'), S.targets.protein, 'g', 'plan') : ''}
       <p>How did it go?</p>${foodSeg(S.today)}
@@ -206,16 +214,16 @@ const screens = {
       <div class="list">${S.weights.slice(-8).reverse().map(w => `<button class="item" data-do="weigh" data-v="${w.date}"><span>${fmt(w.date, { weekday: 'short', month: 'short', day: 'numeric' })}</span><span class="num">${one(+w.lb)} lb</span></button>`).join('') || '<p class="soft">Step on the scale or tap Add to log your first one.</p>'}</div></section>`;
   },
   gym() {
-    const c = calc(), ex = exercises(), ws = [...S.sessions].reverse(), P = plan(), td = c.t - c.wk, sel = pick ?? td, d = P[sel], t = weekSets(c), lv = view2 === 'plan' ? planLevels(d) : weekLevels(t);
+    const c = calc(), ex = exercises(), ws = [...S.sessions].reverse(), P = plan(), nx = nextUp(), sel = pick ?? nx, d = P[sel], doneNames = new Set(S.sessions.filter(s => monday(dn(s.date)) === c.wk).map(s => s.name)), t = weekSets(c), lv = view2 === 'plan' ? planLevels(d) : weekLevels(t);
     const order = Object.keys(t).sort((a, b) => t[b] - t[a]), lifts = S.sessions.filter(s => monday(dn(s.date)) === c.wk).length;
     const acts = S.activities.slice(-6).reverse();
     return head('Train', `${c.week} of ${c.p.gymMin} gym days this week`) + `
-    <section class="glass night wide flush"><div class="row pad"><h2>Weekly split</h2></div><div class="split" id="split">${P.map((x, i) => `<button class="dcard" data-do="pickday" data-v="${i}" aria-pressed="${i === sel}"><span class="row"><span>${DAYS[i]}${i === td ? ' <em>today</em>' : ''}</span>${c.gymDays.has(ds(c.wk + i)) ? icon('check') : ''}</span><b>${esc(x.name)}</b><span class="soft small ln">${x.rest ? 'Recover' : mains(x)}</span><span class="soft small">${x.rest ? 'Optional' : mins(x)}</span>${dayFig(x)}</button>`).join('')}</div></section>
+    <section class="glass night wide flush"><div class="pad"><h2>Your split</h2><p class="soft">Do them in order, on any days. Miss one and it waits for you.</p></div><div class="split" id="split">${P.map((x, i) => `<button class="dcard" data-do="pickday" data-v="${i}" aria-pressed="${i === sel}"><span class="row"><span>${x.rest ? 'Rest day' : i === nx ? '<em>Up next</em>' : doneNames.has(x.name) ? 'Done this week' : `Workout ${P.slice(0, i + 1).filter(y => !y.rest).length}`}</span>${!x.rest && doneNames.has(x.name) ? icon('check') : ''}</span><b>${esc(x.name)}</b><span class="soft small ln">${x.rest ? 'Recover' : mains(x)}</span><span class="soft small">${x.rest ? 'Walk or stretch' : mins(x)}</span>${dayFig(x)}</button>`).join('')}</div></section>
     <section class="glass night wide"><div class="row wrapr"><h2>${view2 === 'plan' ? esc(d.name) : 'This week so far'}</h2><div class="seg tight">${[['plan', 'Planned'], ['week', 'This week']].map(([k, l]) => `<button data-do="bodyview" data-v="${k}" aria-pressed="${view2 === k}">${l}</button>`).join('')}</div></div>
       <div class="bodies">${fig('front', lv, FULL, 1)}${fig('back', lv, FULL, 1)}</div>
       <p class="mus" id="mus" role="status">${musText(muscleSel, t, d)}</p>
       ${view2 === 'plan' ? `${d.rest ? '<p class="soft">A rest day. Walk, stretch and sleep.</p>' : `<div class="list">${d.ex.map(e => { const L = lastFor(e[0]); return `<div><span>${esc(e[0])}<br><span class="soft small">${L ? `Last time ${Math.max(...L.sets.map(s => s.lb))} lb x ${L.sets.reduce((a, s) => s.lb > a.lb ? s : a).reps}` : 'Not logged yet'}</span></span><span class="soft nw">${e[1]} x ${esc(e[2])}</span></div>`; }).join('')}</div>`}
-      <div class="two">${d.rest ? '' : `<button class="go" data-do="startday" data-v="${sel}">${store.get('draft') ? 'Continue workout' : 'Start'}</button>`}<button data-do="editday" data-v="${sel}">Edit ${DAYS[sel]}</button></div>`
+      <div class="two">${d.rest ? '' : `<button class="go" data-do="startday" data-v="${sel}">${store.get('draft') ? 'Continue workout' : 'Start'}</button>`}<button data-do="editday" data-v="${sel}">Edit workout</button></div>${!d.rest && !store.get('draft') && d.ex.length > 3 ? `<button data-do="startday" data-short="1" data-v="${sel}">Short version: first 3 lifts, ${mins(short(d))}</button>` : ''}${S.plan ? '<button class="text" data-do="resetplan">Switch to the upper, lower, upper, lower, upper split</button>' : ''}`
       : order.length ? `<div class="mbars">${order.map(k => `<div><span>${M[k]}</span><div class="bar"><i style="width:${clamp(t[k] / 20, .03, 1) * 100}%"></i></div><span class="num soft">${+t[k].toFixed(1)}</span></div>`).join('')}</div><p class="soft small">Sets from ${plural(lifts, 'logged workout')}. Helping muscles count as half a set. Around 10 or more hard sets a week per muscle is a common target for growth.</p>` : '<p class="soft">Log a workout and the muscles you trained light up here.</p>'}</section>
     <section class="glass"><h2>Strength</h2>${ex.length ? `<p class="soft">Estimated one-rep max, from your best set each day</p><div class="list">${ex.slice(0, 8).map(e => { const diff = e.pts.at(-1) - e.pts[0]; return `<div><span style="flex:1">${esc(e.name)}<br><span class="soft small">${diff > 0 ? `Up ${Math.round(diff)} lb` : e.pts.length < 2 ? 'First time logged' : diff < 0 ? `Down ${Math.round(-diff)} lb` : 'Holding steady'}</span></span>${spark(e.pts)}<b class="num" style="width:66px;text-align:right">${Math.round(e.pts.at(-1))} lb</b></div>`; }).join('')}</div>` : '<p class="soft">Log a workout and each lift shows its progress here.</p>'}</section>
     <section class="glass"><h2>Workouts</h2><div class="list">${ws.slice(0, 8).map(s => `<button class="item" data-do="session" data-v="${s.id}"><span>${esc(s.name)}<br><span class="soft small">${plural(s.sets.length, 'set')}, ${Math.round(s.sets.reduce((a, x) => a + x.lb * x.reps, 0)).toLocaleString('en-US')} lb lifted</span></span><span class="soft">${fmt(s.date)}</span></button>`).join('') || '<p class="soft">Nothing logged yet.</p>'}</div></section>
@@ -364,8 +372,9 @@ const acts = {
   hpane: b => { hpane = b.dataset.v; store.set('hpane', hpane); render(); },
   pickday: b => { pick = +b.dataset.v; view2 = 'plan'; render(); },
   bodyview: b => { view2 = b.dataset.v; render(); },
-  muscle: b => { muscleSel = b.dataset.v; const c = calc(); $('#mus').innerHTML = musText(muscleSel, weekSets(c), plan()[pick ?? c.t - c.wk]); },
-  startday: b => store.get('draft') ? workout() : begin(plan()[b.dataset.v].name),
+  muscle: b => { muscleSel = b.dataset.v; const c = calc(); $('#mus').innerHTML = musText(muscleSel, weekSets(c), plan()[pick ?? nextUp()]); },
+  startday: b => store.get('draft') ? workout() : begin(plan()[b.dataset.v].name, !!b.dataset.short),
+  resetplan: async b => { if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = 'This replaces your edits. Tap again to switch'; return; } pick = null; await save('PUT', '/plan', { days: CATALOG.split.map(d => ({ ...d, rest: !!d.rest })) }, 'Split updated'); },
   editday: b => { const i = +b.dataset.v, d = plan()[i]; E = { i, name: d.name, rest: !!d.rest, ex: d.ex.map(e => [...e]) }; editDay(); },
   eadd: () => { const v = $('#newlift').value.trim(); if (!v) return $('#newlift').focus(); E.ex.push([v, 3, '8-12']); editDay(); },
   edrop: b => { E.ex.splice(b.dataset.i, 1); editDay(); },
@@ -406,8 +415,8 @@ const acts = {
   discard: b => { if (b.dataset.sure) { store.set('draft', null); close(); render(); } else { b.dataset.sure = 1; b.textContent = 'Tap again to discard'; } },
   delsession: async b => { if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = 'Tap again to delete'; return; } await API('DELETE', '/sessions/' + D.id); store.set('draft', null); close(); await load(); toast('Workout deleted'); },
 };
-function begin(name) {
-  const day = plan().find(d => d.name === name && !d.rest), prev = [...S.sessions].reverse().find(s => s.name === name);
+function begin(name, brief) {
+  const full = plan().find(d => d.name === name && !d.rest), day = brief && full ? short(full) : full, prev = [...S.sessions].reverse().find(s => s.name === name);
   D = { id: uid(), name, date: S.today, ex: day ? day.ex.map(e => ({ ex: e[0], goal: e[2], sets: Array.from({ length: e[1] }, () => ({ lb: '', reps: '' })) })) : prev ? group(prev.sets).map(g => ({ ex: g.ex, sets: g.sets.map(() => ({ lb: '', reps: '' })) })) : [] };
   keep(); workout();
 }
@@ -431,15 +440,15 @@ function foodForm(f) {
 const foodTotal = f => { const v = Object.fromEntries(new FormData(f)), q = parseFloat(v.qty) || 0; f.querySelector('#ftot').textContent = `Total: ${n0(q * (parseFloat(v.kcal) || 0))} calories, ${n0(q * (parseFloat(v.protein) || 0))} g protein`; };
 function editDay() {
   const y = sheet.scrollTop;
-  open(`<form data-form="day">${top('Edit ' + DAYS[E.i])}${field('Name', 'name', E.name, 'maxlength="40" required autocomplete="off"')}<button type="button" class="check" data-do="erest" aria-pressed="${E.rest}"><span>${icon('check')}</span>Rest or recovery day</button>
+  open(`<form data-form="day">${top('Edit ' + esc(E.name || 'workout'))}${field('Name', 'name', E.name, 'maxlength="40" required autocomplete="off"')}<button type="button" class="check" data-do="erest" aria-pressed="${E.rest}"><span>${icon('check')}</span>Rest day</button>
   ${E.rest ? '' : `${E.ex.map((e, i) => `<div class="ex"><div class="row"><h3>${esc(e[0])}</h3><div class="row" style="gap:0">${i ? `<button type="button" class="text small" data-do="eup" data-i="${i}">Move up</button>` : ''}<button type="button" class="text small" data-do="edrop" data-i="${i}">Remove</button></div></div><div class="two"><label>Sets<input inputmode="numeric" data-p="1" data-i="${i}" value="${e[1]}"></label><label>Reps<input data-p="2" data-i="${i}" maxlength="12" value="${esc(e[2])}"></label></div></div>`).join('')}
   <div class="row"><label style="flex:1">Add a lift<input id="newlift" list="lifts" maxlength="60" autocomplete="off" placeholder="Bench press"></label><button type="button" data-do="eadd" style="align-self:end">Add</button></div><datalist id="lifts">${LIFTS.map(x => `<option value="${esc(x)}">`).join('')}</datalist>`}
-  <p class="err" role="alert"></p><button class="go">Save ${DAYS[E.i]}</button></form>`); sheet.scrollTop = y;
+  <p class="err" role="alert"></p><button class="go">Save workout</button></form>`); sheet.scrollTop = y;
 }
 const forms = {
   targets: async v => { await save('PUT', '/targets', v, 'Targets saved'); close(); },
   foods: async (v, f) => { const old = S.foods.find(x => x.id === f.dataset.id); await save('PUT', '/foods/' + f.dataset.id, { ...v, date: old?.date ?? foodDay ?? S.today }, old ? 'Food updated' : 'Food added'); close(); },
-  day: async () => { if (!E.rest && !E.ex.length) throw new Error('Add at least one lift, or mark it as a rest day.'); const days = plan().map((d, i) => i === E.i ? { name: E.name, rest: E.rest, ex: E.ex } : d); await save('PUT', '/plan', { days }, `${DAYS[E.i]} saved`); close(); },
+  day: async () => { if (!E.rest && !E.ex.length) throw new Error('Add at least one lift, or mark it as a rest day.'); const days = plan().map((d, i) => i === E.i ? { name: E.name, rest: E.rest, ex: E.ex } : d); await save('PUT', '/plan', { days }, `${E.name} saved`); close(); },
   login: async v => { await API('POST', '/login', v); await start(); },
   profile: async v => { await save('PUT', '/profile', v, 'Goals saved'); close(); scrollTo(0, 0); },
   weigh: async v => { await save('PUT', '/weights/' + v.date, { lb: v.lb, bodyFat: v.bodyFat }, 'Weigh-in saved'); close(); },

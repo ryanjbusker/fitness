@@ -14,7 +14,7 @@
     const i = n - D0, dow = (n + 3) % 7;
     if (rnd() < .8 || n === T) S.weights.push({ date: iso(n), lb: +(212 - 14.5 * Math.pow(i / 167, .85) + Math.sin(i / 11) * 1 + (rnd() - .5) * 2.6).toFixed(1), bodyFat: +(27 - i * .024).toFixed(1), source: 'scale' });
     const p = window.CATALOG.split[dow];
-    if (!p.rest && dow !== 5 && (rnd() < .93 || n > T - 30) && n !== T || dow === 5 && rnd() < .3) {
+    if (!p.rest && (rnd() < .86 || n > T - 20 && dow < 4) && n !== T) {
       const up = Math.floor(i / 21) * 5;
       S.sessions.push({ id: id(), date: iso(n), name: p.name, sets: p.ex.flatMap(([ex, sets, reps]) => Array.from({ length: sets }, (_, j) => { const b = START[ex] || 35, r = parseInt(reps); return { ex, lb: b + (b < 60 ? Math.floor(up / 10) * 5 : up), reps: r + (rnd() < .5 ? 1 : 0) - (j > 2 ? 1 : 0) }; })) });
     }
