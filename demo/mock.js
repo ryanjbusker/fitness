@@ -4,7 +4,7 @@
   const clampd = v => Math.max(5, Math.min(100, v));
   let seed = 7; const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647;
   const id = () => '10000000-1000-4000-8000-' + String(Math.floor(rnd() * 1e12)).padStart(12, '0');
-  const S = { today: iso(T), ingestToken: 'sample-key', weights: [], sessions: [], checkins: [], activities: [], daily: [], foods: [], plan: null, targets: { kcal: 2250, protein: 165 },
+  const S = { today: iso(T), ingestToken: 'sample-key', weights: [], sessions: [], checkins: [], activities: [], daily: [], foods: [], points: [], rewards: null, redemptions: [], reminders: { on: false, time: '17:00', days: [0, 1, 2, 3, 4], food: false, key: '', phones: 0 }, plan: null, targets: { kcal: 2250, protein: 165 },
     profile: { startDate: '2027-01-01', endDate: '2027-12-31', startLb: 212, goalLb: 185, gymMin: 4, planDays: 5 },
     garmin: { configured: true, last: { at: new Date().toISOString(), failed: [] } },
     goals: [{ id: id(), title: 'Bench press', target: 225, current: 195, unit: 'lb' }, { id: id(), title: 'Run a half marathon', target: 13.1, current: 8, unit: 'mi' }] };
@@ -26,17 +26,22 @@
     if (dow === 2) S.activities.push({ id: String(n), date: iso(n), name: 'Easy run', type: 'running', durationS: 1900 + i * 6, distanceM: 4600 + i * 22, avgHr: 148 });
     if (n < T) S.checkins.push({ date: iso(n), food: ['on', 'on', 'on', 'mostly', 'off', 'off'][Math.floor(rnd() * 6)], protein: rnd() < .6 });
   }
+  S.redemptions.push({ id: id(), title: 'New gym shoes', cost: 500, date: '2027-02-06' }, { id: id(), title: 'A massage', cost: 1500, date: '2027-04-24' }, { id: id(), title: 'Concert tickets', cost: 1000, date: '2027-06-05' });
   const put = (list, key, v) => { const i = S[list].findIndex(x => x[key] === v[key]); i < 0 ? S[list].push(v) : S[list][i] = { ...S[list][i], ...v }; if (v.date) S[list].sort((a, b) => a.date < b.date ? -1 : 1); };
   window.API = async (m, path, b) => {
     const [, kind, key] = path.split('/');
     if (kind === 'state') return structuredClone(S);
     if (kind === 'logout') throw new Error('This is the preview, so there is nothing to sign out of.');
+    if (kind === 'awards') { const W = { gym: 20, food: 5, protein: 5, week: 30 }; let added = 0; for (const i of b.items) { S.points.push({ ...i, pts: W[i.kind] }); added += W[i.kind]; } return { added }; }
+    if (kind === 'rewards') { S.rewards = structuredClone(b.rewards); return {}; }
+    if (kind === 'push' || kind === 'reminders') throw new Error('Reminders work in the real app, not in this preview.');
+    if (kind === 'redemptions' && m === 'PUT') { S.redemptions.push({ id: key, ...b, date: S.today }); return {}; }
     if (kind === 'plan') { S.plan = structuredClone(b.days); return {}; }
     if (kind === 'targets') { if (!(parseFloat(b.kcal) >= 1500)) throw new Error('The lowest target here is 1,500 calories. Going lower is something to plan with a doctor or dietitian.'); S.targets = { kcal: parseFloat(b.kcal), protein: parseFloat(b.protein) }; return {}; }
     if (kind.startsWith('foodsearch')) throw new Error('Packaged food search works in the real app, not in this preview.');
     if (kind === 'garmin') return { failed: [] };
     if (kind === 'profile') { const p = { ...b }; for (const f of ['startLb', 'goalLb', 'gymMin', 'planDays']) p[f] = parseFloat(b[f]); if (!(p.goalLb < p.startLb)) throw new Error('Your goal weight should be lower than your starting weight.'); S.profile = p; return {}; }
-    const k2 = { weights: 'date', checkins: 'date', sessions: 'id', goals: 'id', foods: 'id' }[kind];
+    const k2 = { weights: 'date', checkins: 'date', sessions: 'id', goals: 'id', foods: 'id', redemptions: 'id' }[kind];
     if (m === 'DELETE') S[kind] = S[kind].filter(x => x[k2] !== key);
     else { const v = { ...b, [k2]: key }; for (const f of ['lb', 'current', 'target', 'qty', 'kcal']) if (f in v) { v[f] = parseFloat(v[f]); if (!Number.isFinite(v[f])) throw new Error('Enter a number.'); } if (kind === 'weights') v.bodyFat = parseFloat(v.bodyFat) || null; put(kind, k2, v); }
     return {};

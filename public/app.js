@@ -45,10 +45,19 @@ function calc() {
   const planCount = S.checkins.filter(c => c.food !== 'off' && inYear(c.date)).length;
   const gymGoal = Math.round(weeks * p.gymMin), planGoal = Math.round(weeks * p.planDays);
   const wk = monday(t), inWeek = s => [...gymDays].filter(d => monday(dn(d)) === s).length;
-  let streak = inWeek(wk) >= p.gymMin ? 1 : 0;
-  for (let s = wk - 7; inWeek(s) >= p.gymMin; s -= 7) streak++;
+  // A week stays won even if the goal is raised later. Every 4 won weeks bank a pass (2 at most), and a pass covers a missed week.
+  const won = new Set(S.points.filter(x => x.kind === 'week').map(x => dn(x.date))), hit = s => won.has(s) || inWeek(s) >= p.gymMin;
+  let streak = 0, run = 0, passes = 0, covered = false;
+  for (let s = monday(a); s <= wk; s += 7) {
+    covered = false;
+    if (hit(s)) { streak++; if (++run % 4 === 0) passes = Math.min(2, passes + 1); }
+    else if (s === wk || s < a) continue;   // this week isn't over, and a part week at the start is free
+    else if (passes) { passes--; covered = true; } else streak = run = 0;
+    if (s < wk) var lastCovered = covered;
+  }
+  const earned = S.points.reduce((t, x) => t + x.pts, 0), balance = earned - S.redemptions.reduce((t, x) => t + x.cost, 0);
   const total = p.startLb - p.goalLb, planned = n => p.startLb - total * clamp((n - a) / (b - a), 0, 1);
-  return { p, t, a, b, W, avgAt, last, current, frac, gymDays, gymCount, gymGoal, planCount, planGoal, wk, week: inWeek(wk), streak, total, planned, lost: p.startLb - current };
+  return { p, t, a, b, W, avgAt, last, current, frac, gymDays, gymCount, gymGoal, planCount, planGoal, wk, week: inWeek(wk), inWeek, hit, streak, passes, lastCovered, toPass: 4 - run % 4, earned, balance, total, planned, lost: p.startLb - current };
 }
 
 /* ---- the year as one lap. Same t gives the same place in every lane ---- */
@@ -155,6 +164,25 @@ function patterns(c) {
   if (a.length >= MIN && b.length >= MIN) { const x = mean(a.map(d => d.steps)), y = mean(b.map(d => d.steps)); if (Math.abs(x - y) > 700) out.push(`You walk about ${n0(Math.abs(x - y))} more steps on ${x > y ? 'weekdays' : 'weekends'}.`); }
   return out;
 }
+/* rewards */
+const STARTERS = [['00000000-0000-4000-8000-000000000001', 'A new audiobook or game', 250], ['00000000-0000-4000-8000-000000000002', 'New gym shoes', 500], ['00000000-0000-4000-8000-000000000003', 'A massage', 1500]].map(([id, title, cost]) => ({ id, title, cost }));
+const rewards = () => [...(S.rewards || STARTERS)].sort((a, b) => a.cost - b.cost);
+const aim = c => rewards().find(x => x.cost > c.balance) || rewards().at(-1);
+function due(c) {
+  const have = new Set(S.points.map(x => x.date + x.kind)), out = [], add = (date, kind) => { const n = dn(date); if (n <= c.t && n >= (kind === 'week' ? monday(c.a) : c.a) && !have.has(date + kind)) { have.add(date + kind); out.push({ date, kind }); } };
+  c.gymDays.forEach(d => add(d, 'gym'));
+  S.checkins.forEach(x => { add(x.date, 'food'); if (x.protein) add(x.date, 'protein'); });
+  const by = new Map(); S.foods.forEach(f => by.set(f.date, (by.get(f.date) || 0) + f.protein * f.qty));
+  by.forEach((v, d) => { add(d, 'food'); if (S.targets && v >= S.targets.protein) add(d, 'protein'); });
+  for (let w = monday(c.a); w <= c.wk; w += 7) if (c.inWeek(w) >= c.p.gymMin) add(ds(w), 'week');
+  return out;
+}
+function aimBar(c) {
+  const g = aim(c); if (!g) return '<p class="soft">Add a reward to work toward.</p>';
+  const ready = c.balance >= g.cost;
+  return `<div class="macro"><div class="row"><span>${esc(g.title)}</span><span class="soft nw">${ready ? 'Ready to claim' : `${n0(g.cost - c.balance)} to go`}</span></div><div class="bar tall"><i style="width:${clamp(c.balance / g.cost, 0, 1) * 100}%;background:var(--weight)"></i></div></div>`;
+}
+const streakText = c => `${c.streak ? `${plural(c.streak, 'week')} in a row. ` : ''}${c.lastCovered ? 'A free pass covered last week. ' : ''}${c.passes ? `${plural(c.passes, 'free pass').replace('passs', 'passes')} banked for a week you have to miss.` : `${plural(c.toPass, 'more week')} at your goal banks a free pass.`}`;
 let pick = null, view2 = 'plan', foodDay = null, hpane = store.get('hpane') || 'weight', muscleSel = null;
 const screens = {
   today() {
@@ -168,11 +196,12 @@ const screens = {
         <div><i class="dot" style="background:var(--weight)"></i><span>Weight, ${one(Math.max(0, c.lost))} of ${one(c.total)} lb</span><span class="soft">${Math.abs(wd) < .3 ? 'On pace' : `${one(Math.abs(wd))} lb ${wd > 0 ? 'ahead' : 'behind'}`}</span></div>
         <div><i class="dot" style="background:var(--plan)"></i><span>Food, ${c.planCount} of ${c.planGoal} days</span><span class="soft">${pace(pd, 'day')}</span></div>
       </div><p class="soft small" style="padding:0 6px">The line across the lanes is today. Past it means you're ahead.</p></section>
-    <section class="glass"><div class="row"><h2>${more <= 0 ? 'Gym week done' : `${plural(more, 'gym day')} to go`}</h2><span class="soft nw">${c.streak ? plural(c.streak, 'week') + ' in a row' : ''}</span></div>
+    <section class="glass"><div class="row"><h2>${more <= 0 ? 'Gym week done' : `${plural(more, 'gym day')} to go`}</h2><span class="soft nw">${c.week} of ${c.p.gymMin}</span></div>
       <div class="week">${'MTWTFSS'.split('').map((l, i) => { const n = c.wk + i, hit = c.gymDays.has(ds(n)); return `<div class="day ${hit ? 'hit' : ''} ${n === c.t ? 'now' : ''}"><i>${hit ? icon('check') : ''}</i><span aria-label="${fmt(ds(n), { weekday: 'long' })}${hit ? ', gym' : ''}">${l}</span></div>`; }).join('')}</div>
       ${more > daysLeft && c.wk >= c.a ? `<p class="soft">Not enough days left to reach ${c.p.gymMin}. Getting one in still counts toward the year.</p>` : ''}
       </section>
     ${(n => { const p = plan()[n], done = c.gymDays.has(S.today), ago = lastGym(c), draft = store.get('draft'); return `<section class="glass night todayplan"><div><p class="soft">${done ? 'Done for today. Next time' : 'Up next'}</p><h2>${esc(p.name)}</h2><p class="soft">${!done && ago >= 4 ? `It's been ${ago} days. The short version is a fine way back.` : `${mains(p)}<br>${plural(p.ex.length, 'lift')}, about ${mins(p)}`}</p>${draft ? '<button class="go" data-do="workout">Continue workout</button>' : `<button class="${done ? '' : 'go'}" data-do="startday" data-v="${n}">Start</button>${done || p.ex.length < 4 ? '' : `<button data-do="startday" data-short="1" data-v="${n}">Short, ${mins(short(p))}</button>`}`}</div>${dayFig(p)}</section>`; })(nextUp())}
+    <section class="glass"><div class="row"><h2><span class="num">${n0(c.balance)}</span> points</h2><button data-do="rewards">Rewards</button></div>${aimBar(c)}<p class="soft">${streakText(c)}</p>${S.reminders.on || store.get('noremind') ? '' : '<div class="two"><button data-do="remind">Turn on reminders</button><button class="text" data-do="noremind">No thanks</button></div>'}</section>
     <section class="glass"><div class="row"><h2>Food today</h2><button data-do="addfood" data-v="">Add food</button></div>
       ${S.targets ? macro('Calories', sum(eaten(S.today), 'kcal'), S.targets.kcal, '', 'gym') + macro('Protein', sum(eaten(S.today), 'protein'), S.targets.protein, 'g', 'plan') : ''}
       <p>How did it go?</p>${foodSeg(S.today)}
@@ -237,7 +266,14 @@ const screens = {
       out.push(`<div class="${actual !== null && actual <= target + .05 ? 'hit' : ''} ${n <= c.t && end >= c.t ? 'now' : ''}">${fmt(ds(n), { month: 'short' })}<b class="num">${Math.round(target)}</b></div>`); n = end + 1;
     }
     const rate = c.total / ((c.b - c.a) / 7);
+    const rw = rewards();
     return head('Goals') + `
+    <section class="glass" id="rewards"><div class="row"><div><span class="big num">${n0(c.balance)}</span> <span class="soft">points to spend</span></div><button data-do="reward">Add</button></div>
+      <div class="list">${rw.map(g => `<div><button class="item rw" data-do="reward" data-v="${g.id}"><span>${esc(g.title)}<br><span class="soft small">${n0(g.cost)} points</span></span></button>${c.balance >= g.cost ? `<button class="go" data-do="claim" data-v="${g.id}">Claim</button>` : `<span class="soft nw">${n0(g.cost - c.balance)} to go</span>`}</div>`).join('') || '<p class="soft">Add something you would work for.</p>'}</div>
+      <div class="earn">${[['Gym day', 20], ['Weekly gym goal', 30], ['Food logged', 5], ['Protein goal', 5]].map(([l, v]) => `<div><b class="num">${v}</b><span>${l}</span></div>`).join('')}</div>
+      <p class="soft small">Short workouts earn the same as full ones, and logging an off-plan day still counts. Points you've earned never drop.</p></section>
+    <section class="glass"><h2>${c.streak ? `${plural(c.streak, 'week')} in a row` : 'Start your streak'}</h2><div class="passes">${[0, 1].map(i => `<span class="${i < c.passes ? 'on' : ''}">${i < c.passes ? 'Free pass' : 'Empty'}</span>`).join('')}</div><p class="soft">${streakText(c).replace(/^\d+ weeks? in a row\. /, '')} You can hold two.</p></section>
+    ${S.redemptions.length ? `<section class="glass"><h2>Rewards you've claimed</h2><div class="list">${[...S.redemptions].reverse().slice(0, 8).map(x => `<div><span>${esc(x.title)}<br><span class="soft small">${fmt(x.date)}, ${n0(x.cost)} points</span></span><button class="text small" data-do="unclaim" data-v="${x.id}">Undo</button></div>`).join('')}</div></section>` : ''}
     <section class="glass"><div class="row"><h2>${one(c.p.startLb)} to ${one(c.p.goalLb)} lb</h2><button class="text" data-do="profile">Edit</button></div>
       <p class="soft">About ${one(rate)} lb a week until ${fmt(c.p.endDate, { month: 'long', day: 'numeric' })}. Filled months are ones you reached.</p><div class="months">${out.join('')}</div></section>
     <section class="glass"><div class="row"><h2>Your other goals</h2><button data-do="goal">Add</button></div>
@@ -307,8 +343,13 @@ function drawMini() {
   }
 }
 let tt; const toast = m => { toastEl.textContent = m; try { toastEl.hidePopover(); } catch {} try { toastEl.showPopover(); } catch {} toastEl.classList.add('on'); clearTimeout(tt); tt = setTimeout(() => toastEl.classList.remove('on'), 3200); };
-const load = async () => { S = await API('GET', '/state'); render(); };
-async function save(method, path, body, msg) { await API(method, path, body); await load(); if (msg) toast(msg); }
+let gained = 0;
+const load = async () => {
+  S = await API('GET', '/state'); gained = 0;
+  if (S.profile) { const items = due(calc()); if (items.length) { gained = (await API('POST', '/awards', { items })).added; S = await API('GET', '/state'); } }
+  render();
+};
+async function save(method, path, body, msg) { await API(method, path, body); await load(); if (msg) toast(msg + (gained ? `, ${gained} points earned` : '')); }
 
 /* ---- sheets ---- */
 const open = html => { sheet.innerHTML = html; if (!sheet.open) sheet.showModal(); sheet.scrollTop = 0; };
@@ -337,6 +378,7 @@ function settings() {
   <h3>Starfit scale</h3><p class="soft">Your iPhone passes each weigh-in along.</p>
   <ol><li>In Starfit, turn on sharing with Apple Health.</li><li>In Shortcuts, tap Automation, then New. Choose App, pick Starfit, Is Closed, and Run Immediately.</li><li>Add Find Health Samples. Type is Weight, sort by Start Date with latest first, limit 1.</li><li>Add Get Contents of URL with this address:<br><code>${esc(url)}</code><br>Method is POST. Add a header named <code>Authorization</code> with the key below.</li><li>Set Request Body to JSON. Add a text field <code>weight</code> set to the health sample's Value, and a text field <code>unit</code> set to <code>lb</code> (or <code>kg</code> if that's what Health shows).</li></ol>
   <div class="wrap"><button data-do="copy" data-v="${esc(url)}">Copy address</button><button data-do="copy" data-v="Bearer ${esc(S.ingestToken)}">Copy scale key</button></div>
+  <h3>Reminders</h3><p class="soft">${S.reminders.on ? `Gym nudge at ${new Date('2027-01-01T' + S.reminders.time).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}.` : 'Off.'}</p><button data-do="remind">${S.reminders.on || S.reminders.food ? 'Change reminders' : 'Turn on reminders'}</button>
   <h3>Goals</h3><div class="wrap"><button data-do="profile">Edit goals</button><button class="bad" data-do="logout">Sign out</button></div></div>`);
 }
 const LIFTS = Object.keys(CATALOG.lifts);
@@ -368,6 +410,15 @@ function addLift() { const v = $('#newex').value.trim(); if (!v) return $('#newe
 /* ---- actions ---- */
 const acts = {
   tab: b => { tab = b.dataset.v; pick = foodDay = muscleSel = null; view2 = 'plan'; render(); scrollTo(0, 0); },
+  rewards: () => { tab = 'goals'; render(); scrollTo(0, 0); },
+  reward: b => { const g = rewards().find(x => x.id === b.dataset.v); open(`<form data-form="reward" data-id="${g?.id ?? uid()}">${top(g ? 'Edit reward' : 'Add a reward')}${field('Reward', 'title', g?.title ?? '', 'maxlength="60" required placeholder="Concert tickets" autocomplete="off"')}${field('Points', 'cost', g?.cost ?? '', 'type="text" inputmode="numeric" required autocomplete="off"')}<p class="soft">A solid week earns about 150 to 180 points, so 500 is around three weeks.</p><p class="err" role="alert"></p><button class="go">Save reward</button>${g ? `<button type="button" class="text bad" data-do="delreward" data-v="${g.id}">Delete reward</button>` : ''}</form>`); },
+  delreward: async b => { await save('PUT', '/rewards', { rewards: rewards().filter(x => x.id !== b.dataset.v) }, 'Reward deleted'); close(); },
+  claim: async b => { const g = rewards().find(x => x.id === b.dataset.v); await API('PUT', '/redemptions/' + uid(), { title: g.title, cost: g.cost }); await load(); open(`<div class="party">${top('You earned it')}<div class="big">${esc(g.title)}</div><p>${n0(g.cost)} points spent, all from showing up. Go enjoy it.</p><button class="go" data-do="close">Done</button></div>`); },
+  unclaim: b => save('DELETE', '/redemptions/' + b.dataset.v, null, 'Points returned'),
+  remind: remindForm,
+  noremind: () => { store.set('noremind', 1); render(); toast('You can turn them on later in Settings'); },
+  toggle: b => b.setAttribute('aria-pressed', b.getAttribute('aria-pressed') !== 'true'),
+  testpush: async () => { await API('POST', '/push/test'); toast('Sent. It should arrive in a few seconds.'); },
   lifestyle: () => { tab = 'health'; hpane = 'life'; render(); scrollTo(0, 0); },
   hpane: b => { hpane = b.dataset.v; store.set('hpane', hpane); render(); },
   pickday: b => { pick = +b.dataset.v; view2 = 'plan'; render(); },
@@ -421,6 +472,31 @@ function begin(name, brief) {
   keep(); workout();
 }
 let E, F;
+function celebrate(sets, pr) {
+  const c = calc(), t = tally(sets.map(x => [x.ex, 1])), mx = Math.max(...Object.values(t), 1), lv = Object.fromEntries(Object.entries(t).map(([k, v]) => [k, Math.max(.4, Math.ceil(v / mx * 5) / 5)]));
+  const left = c.p.gymMin - c.week;
+  open(`<div class="party">${top('Workout done')}<div class="bodies glow">${fig('front', lv, FULL)}${fig('back', lv, FULL)}</div>
+  ${gained ? `<div><span class="big num">+${gained}</span> <span class="soft">points</span></div>` : ''}${pr ? `<h3>New best on ${esc(pr.name)}: ${Math.round(pr.pts.at(-1))} lb estimated max</h3>` : ''}
+  <p>${left > 0 ? `${plural(left, 'gym day')} to go this week.` : left === 0 ? "That's your weekly goal. Anything more is a bonus." : `${plural(-left, 'day')} past your weekly goal.`} ${n0(sets.reduce((a, x) => a + x.lb * x.reps, 0))} lb lifted across ${plural(sets.length, 'set')}.</p>${aimBar(c)}<button class="go" data-do="close">Done</button></div>`);
+}
+/* reminders */
+const WD = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+function remindForm() {
+  const m = S.reminders, can = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+  open(`<form data-form="remind">${top('Reminders')}${can ? '' : `<p>Reminders need the app on your Home Screen. In Safari, tap Share, then Add to Home Screen. Open it from there and come back to this page.</p>`}
+  <p class="soft">A nudge on the days you choose. It stays quiet once you've trained that day or finished your week.</p>
+  <button type="button" class="check" data-do="toggle" id="r-on" aria-pressed="${m.on}"><span>${icon('check')}</span>Gym reminder</button>
+  ${field('Time', 'time', m.time, 'type="time" required')}<div class="wk7">${WD.map((d, i) => `<button type="button" data-do="toggle" data-day="${i}" aria-pressed="${m.days.includes(i)}">${d}</button>`).join('')}</div>
+  <button type="button" class="check" data-do="toggle" id="r-food" aria-pressed="${m.food}"><span>${icon('check')}</span>Food check-in at 8 pm, if you haven't logged</button>
+  <p class="err" role="alert"></p><button class="go" ${can ? '' : 'disabled'}>Save reminders</button>${m.phones && can ? '<button type="button" data-do="testpush">Send me a test</button>' : ''}</form>`);
+}
+async function subscribe() {
+  if (await Notification.requestPermission() !== 'granted') throw new Error('Notifications are blocked. On iPhone, open Settings, Notifications, Lap 2027, and allow them.');
+  await navigator.serviceWorker.register('sw.js'); const reg = await navigator.serviceWorker.ready;
+  const raw = atob(S.reminders.key.replace(/-/g, '+').replace(/_/g, '/')), key = Uint8Array.from(raw, x => x.charCodeAt(0));
+  const sub = await reg.pushManager.getSubscription() || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+  await API('POST', '/push', sub.toJSON());
+}
 const mealNow = () => { const h = new Date().getHours(); return h < 11 ? 'Breakfast' : h < 15 ? 'Lunch' : h < 17 ? 'Snacks' : h < 21 ? 'Dinner' : 'Snacks'; };
 const asFood = ([name, serving, kcal, protein, carbs, fat]) => ({ name, serving, kcal, protein, carbs, fat });
 function foodSheet() {
@@ -446,6 +522,12 @@ function editDay() {
   <p class="err" role="alert"></p><button class="go">Save workout</button></form>`); sheet.scrollTop = y;
 }
 const forms = {
+  reward: async (v, f) => { const cost = parseFloat(v.cost), x = { id: f.dataset.id, title: v.title, cost }; await save('PUT', '/rewards', { rewards: [...rewards().filter(y => y.id !== x.id), x] }, 'Reward saved'); close(); },
+  remind: async (v, f) => {
+    const on = f.querySelector('#r-on').ariaPressed === 'true', food = f.querySelector('#r-food').ariaPressed === 'true', days = [...f.querySelectorAll('[data-day][aria-pressed=true]')].map(b => +b.dataset.day);
+    if (on || food) await subscribe();
+    await save('PUT', '/reminders', { on, food, time: v.time.slice(0, 5), days }, on || food ? 'Reminders on' : 'Reminders off'); remindForm();
+  },
   targets: async v => { await save('PUT', '/targets', v, 'Targets saved'); close(); },
   foods: async (v, f) => { const old = S.foods.find(x => x.id === f.dataset.id); await save('PUT', '/foods/' + f.dataset.id, { ...v, date: old?.date ?? foodDay ?? S.today }, old ? 'Food updated' : 'Food added'); close(); },
   day: async () => { if (!E.rest && !E.ex.length) throw new Error('Add at least one lift, or mark it as a rest day.'); const days = plan().map((d, i) => i === E.i ? { name: E.name, rest: E.rest, ex: E.ex } : d); await save('PUT', '/plan', { days }, `${E.name} saved`); close(); },
@@ -457,10 +539,10 @@ const forms = {
   workout: async v => {
     const sets = D.ex.flatMap(e => e.sets.filter(s => parseInt(s.reps) > 0).map(s => ({ ex: e.ex, lb: parseFloat(String(s.lb).replace(',', '.')) || 0, reps: parseInt(s.reps) })));
     if (!sets.length) throw new Error('Fill in the reps for at least one set.');
-    const before = new Map(exercises().map(e => [e.name, Math.max(...e.pts)]));
+    const isNew = !S.sessions.some(s => s.id === D.id), before = new Map(exercises().map(e => [e.name, Math.max(...e.pts)]));
     await API('PUT', '/sessions/' + D.id, { name: D.name, date: v.date, sets }); store.set('draft', null); close(); await load();
     const pr = exercises().find(e => before.has(e.name) && e.pts.at(-1) > before.get(e.name) + .01);
-    toast(pr ? `New best on ${pr.name}` : 'Workout saved');
+    if (isNew) celebrate(sets, pr); else toast('Workout saved');
   },
 };
 document.addEventListener('click', async e => {
@@ -490,6 +572,8 @@ async function start() {
   const g = S.garmin; if (g.configured && (!g.last || Date.now() - Date.parse(g.last.at) > 30 * 6e4)) API('POST', '/garmin/sync').then(() => { if (!sheet.open) load(); }).catch(x => toast(x.message));
 }
 acts.retry = start;
+const go = () => { const h = location.hash.slice(1); if (screens[h]) { tab = h; history.replaceState(null, '', location.pathname); if (S?.profile) render(); } };
+addEventListener('hashchange', go); go();
 document.addEventListener('visibilitychange', () => { if (!document.hidden && S?.profile && !sheet.open) start(); });
 start();
 }

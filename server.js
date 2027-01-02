@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { q, migrate, getSetting, setSetting } from './db.js';
 import * as garmin from './garmin.js';
+import * as reminders from './reminders.js';
 
 const app = express();
 const PROD = Boolean(process.env.RENDER);
@@ -83,7 +84,7 @@ app.post('/api/ingest/weight', async (req, res) => {
 app.use('/api', (req, res, next) => signedIn(req) ? next() : res.status(401).json({ error: 'Sign in to continue.' }));
 
 app.get('/api/state', async (req, res) => {
-  const [weights, sessions, checkins, activities, daily, goals, profile, last, ingestToken, foods, plan, targets] = await Promise.all([
+  const [weights, sessions, checkins, activities, daily, goals, profile, last, ingestToken, foods, plan, targets, points, rewards, redemptions, reminder, subs] = await Promise.all([
     q('select date, lb, body_fat as "bodyFat", source from weights order by date'),
     q('select * from sessions order by date, id'),
     q('select * from checkins order by date'),
@@ -93,9 +94,12 @@ app.get('/api/state', async (req, res) => {
     getSetting('profile'), getSetting('garmin_last'), getSetting('ingest_token'),
     q('select id, date, meal, name, serving, qty, kcal, protein, carbs, fat from foods where date > $1 order by created_at', [garmin.shift(today(), -90)]),
     getSetting('plan'), getSetting('food_targets'),
+    q('select date, kind, pts from points order by date'), getSetting('rewards'), q('select * from redemptions order by date, id'),
+    getSetting('reminders'), q('select count(*)::int as n from push_subs'),
   ]);
   res.set('Cache-Control', 'no-store').json({ today: today(), weights, sessions, checkins, activities, daily, goals,
-    foods, plan: plan ?? null, targets: targets ?? null, profile: profile ?? null, garmin: { configured: garmin.configured(), last: last ?? null }, ingestToken });
+    foods, points, redemptions, rewards: rewards ?? null,
+    reminders: { ...reminders.DEFAULTS, ...reminder, key: reminders.publicKey(), phones: subs[0].n }, plan: plan ?? null, targets: targets ?? null, profile: profile ?? null, garmin: { configured: garmin.configured(), last: last ?? null }, ingestToken });
 });
 app.put('/api/profile', async (req, res) => {
   const b = req.body || {};
@@ -137,6 +141,46 @@ app.put('/api/goals/:id', async (req, res) => {
   res.json({ ok: true });
 });
 app.delete('/api/goals/:id', async (req, res) => { await q('delete from goals where id=$1', [uuid(req.params.id)]); res.json({ ok: true }); });
+/* ---- points, rewards and reminders ---- */
+const WORTH = { gym: 20, food: 5, protein: 5, week: 30 };
+app.post('/api/awards', async (req, res) => {
+  const items = req.body.items; need(Array.isArray(items) && items.length <= 2000, 'Those points did not look right.');
+  let added = 0;
+  // Once earned, points stay, even if an entry is edited later.
+  for (const i of items) {
+    need(Object.hasOwn(WORTH, i.kind) && date(i.date) <= today(), 'Those points did not look right.');
+    if ((await q('insert into points values ($1,$2,$3) on conflict do nothing returning pts', [i.date, i.kind, WORTH[i.kind]])).length) added += WORTH[i.kind];
+  }
+  res.json({ added });
+});
+app.put('/api/rewards', async (req, res) => {
+  const l = req.body.rewards; need(Array.isArray(l) && l.length <= 20, 'Keep it to 20 rewards.');
+  await setSetting('rewards', l.map(r => ({ id: uuid(r.id), title: text(r.title, 60, 'Reward'), cost: Math.round(num(r.cost, 10, 100000, 'Points')) }))); res.json({ ok: true });
+});
+app.put('/api/redemptions/:id', async (req, res) => {
+  const cost = Math.round(num(req.body.cost, 10, 100000, 'Points'));
+  const done = await q(`insert into redemptions select $1,$2,$3::int,$4 where
+    (select coalesce(sum(pts),0) from points) - (select coalesce(sum(cost),0) from redemptions) >= $3::int on conflict do nothing returning id`,
+    [uuid(req.params.id), text(req.body.title, 60, 'Reward'), cost, today()]);
+  need(done.length, "You don't have enough points for that yet."); res.json({ ok: true });
+});
+app.delete('/api/redemptions/:id', async (req, res) => { await q('delete from redemptions where id=$1', [uuid(req.params.id)]); res.json({ ok: true }); });
+app.put('/api/reminders', async (req, res) => {
+  const b = req.body; need(/^([01]\d|2[0-3]):[0-5]\d$/.test(b.time), 'Pick a time.');
+  need(Array.isArray(b.days) && b.days.every(d => Number.isInteger(d) && d >= 0 && d < 7), 'Pick your days.');
+  need(!b.on || b.days.length, 'Pick at least one day.');
+  await setSetting('reminders', { on: b.on === true, time: b.time, days: [...new Set(b.days)].sort(), food: b.food === true }); res.json({ ok: true });
+});
+app.post('/api/push', async (req, res) => {
+  const s = req.body; let host; try { const u = new URL(s.endpoint); host = u.protocol === 'https:' && u.hostname; } catch {}
+  need(host && /(^|\.)(push\.apple\.com|googleapis\.com|push\.services\.mozilla\.com|notify\.windows\.com)$/.test(host) && s.keys?.p256dh && s.keys?.auth, 'This phone could not be set up for reminders.');
+  await q('insert into push_subs values ($1,$2) on conflict (endpoint) do update set sub=excluded.sub', [s.endpoint, JSON.stringify({ endpoint: s.endpoint, keys: { p256dh: String(s.keys.p256dh), auth: String(s.keys.auth) } })]);
+  res.json({ ok: true });
+});
+app.post('/api/push/test', async (req, res) => {
+  need(await reminders.send({ title: 'Reminders are on', body: 'This is what a nudge will look like.', url: '/' }), 'No phone received it. Turn reminders off and on again.'); res.json({ ok: true });
+});
+
 /* ---- training plan and food ---- */
 app.put('/api/plan', async (req, res) => {
   const p = req.body.days;
@@ -203,5 +247,7 @@ app.use((err, req, res, next) => {
 
 await migrate();
 secret = await getSetting('session_secret');
+await reminders.setup();
+reminders.start(TZ);
 const server = app.listen(process.env.PORT || 3000, () => console.log('Listening on', server.address().port));
 export { server };

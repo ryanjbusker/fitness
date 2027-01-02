@@ -80,4 +80,39 @@ test('food, targets and plan', async () => {
   assert.equal((await call('GET', '/api/foodsearch?q=yogurt', null, { cookie: '' })).s, 401);
   assert.equal((await call('DELETE', '/api/foods/' + id)).s, 200);
 });
+test('points stay, and rewards cannot be overspent', async () => {
+  const post = items => call('POST', '/api/awards', { items });
+  assert.equal((await post([{ date: today, kind: 'gym' }, { date: today, kind: 'food' }])).b.added, 25);
+  assert.equal((await post([{ date: today, kind: 'gym' }])).b.added, 0);
+  assert.equal((await post([{ date: '2099-01-01', kind: 'gym' }])).s, 400); assert.equal((await post([{ date: today, kind: 'constructor' }])).s, 400);
+  const id = randomUUID();
+  assert.equal((await call('PUT', '/api/rewards', { rewards: [{ id, title: 'Shoes', cost: '20' }] })).s, 200);
+  assert.equal((await call('PUT', '/api/redemptions/' + randomUUID(), { title: 'Big', cost: 30 })).s, 400);
+  assert.equal((await call('PUT', '/api/redemptions/' + id, { title: 'Shoes', cost: 20 })).s, 200);
+  assert.equal((await call('PUT', '/api/redemptions/' + randomUUID(), { title: 'Shoes', cost: 20 })).s, 400);
+  assert.equal((await call('GET', '/api/state')).b.redemptions.length, 1);
+});
+test('reminders: right time, once, quiet when done', async () => {
+  const R = await import('../reminders.js'), got = [], tz = 'America/Chicago', at = s => R.check(new Date(s), tz);
+  const sub = { endpoint: 'https://web.push.apple.com/abc', keys: { p256dh: 'x', auth: 'y' } };
+  assert.equal((await call('POST', '/api/push', { ...sub, endpoint: 'https://localhost/x' })).s, 400);
+  assert.equal((await call('POST', '/api/push', sub)).s, 200);
+  assert.equal((await call('PUT', '/api/reminders', { on: true, time: '25:00', days: [0] })).s, 400);
+  assert.equal((await call('PUT', '/api/reminders', { on: true, time: '17:00', days: [0, 1, 2, 3, 4], food: true })).s, 200);
+  R.setDeliver(async (s, b) => got.push(JSON.parse(b)));
+  await pool.query("delete from settings where key='plan'");
+  await pool.query("insert into sessions values (gen_random_uuid(),'2027-07-05','Upper A','[]')");          // a Monday, in daylight time
+  assert.equal((await at('2027-07-06T21:59:00Z')).length, 0);                                             // 4:59 pm
+  assert.equal((await at('2027-07-06T22:03:00Z'))[0].title, 'Lower A is up next'); assert.equal((await at('2027-07-06T22:04:00Z')).length, 0);
+  await pool.query("insert into sessions values (gen_random_uuid(),'2027-07-07','Lower A','[]')");
+  assert.equal((await at('2027-07-07T22:03:00Z')).length, 0);                                             // trained already
+  assert.equal((await at('2027-07-10T22:03:00Z')).length, 0);                                             // Saturday is off
+  await pool.query("insert into sessions values (gen_random_uuid(),'2027-07-08','Upper B','[]'),(gen_random_uuid(),'2027-07-06','Easy','[]')");
+  assert.equal((await at('2027-07-09T22:03:00Z')).length, 0);                                             // 4 of 4 this week
+  assert.match((await at('2027-07-16T22:03:00Z'))[0].body, /few days/);
+  assert.equal((await at('2027-07-17T01:05:00Z'))[0].title, 'How did food go today?');
+  assert.equal(got.length, 3);
+  R.setDeliver(async () => { throw Object.assign(new Error('gone'), { statusCode: 410 }); });
+  assert.equal((await call('POST', '/api/push/test')).s, 400); assert.equal((await call('GET', '/api/state')).b.reminders.phones, 0);
+});
 test('guessing the password gets slowed down', async () => { let s; for (let i = 0; i < 12; i++) s = (await call('POST', '/api/login', { password: 'x' + i })).s; assert.equal(s, 429); });

@@ -31,6 +31,9 @@ export async function migrate() {
       qty numeric not null default 1, kcal numeric not null, protein numeric not null default 0, carbs numeric not null default 0,
       fat numeric not null default 0, created_at timestamptz not null default now());
     create index if not exists foods_date on foods (date);
+    create table if not exists points (date date not null, kind text not null, pts integer not null, primary key (date, kind));
+    create table if not exists redemptions (id uuid primary key, title text not null, cost integer not null, date date not null);
+    create table if not exists push_subs (endpoint text primary key, sub jsonb not null);
   `);
   for (const k of ['session_secret', 'ingest_token'])
     await q('insert into settings values ($1,$2) on conflict do nothing',
